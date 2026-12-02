@@ -1,8 +1,11 @@
 use crate::{
     Pattern,
-    formats::{Format, Letter, Plaintext, PlaintextError, PlaintextRef, Rle, RleError, RleRef},
-    utilities::Line,
+    formats::{
+        Format, Letter, Plaintext, PlaintextError, PlaintextRef, Rle, RleComments, RleError, RleRef,
+    },
+    utilities::{IterComments, Line},
 };
+use std::borrow::Cow;
 use std::fmt;
 use std::io::{BufWriter, Write};
 use std::path::Path;
@@ -10,18 +13,7 @@ use thiserror::Error;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Document {
-    /// Name of the pattern
-    pub name: Option<Line>,
-
-    /// Comments on the pattern
-    pub comments: Vec<Line>,
-
-    /// Additional RLE #-lines to include when converting to RLE.  Lines with
-    /// type [`Letter::NAME_TYPE`], [`Letter::COMMENT_TYPE`], or
-    /// [`Letter::ALT_COMMENT_TYPE`] should not be present here.
-    pub rle_comments: Vec<(Letter, Line)>,
-
-    /// The pattern itself
+    pub metadata: Metadata,
     pub pattern: Pattern,
 }
 
@@ -73,24 +65,114 @@ impl Document {
         Ok(())
     }
 
-    fn make_rle_comments(&self) -> Vec<(Letter, Line)> {
-        let mut comments = Vec::with_capacity(
-            self.comments
-                .len()
-                .saturating_add(self.rle_comments.len())
-                .saturating_add(usize::from(self.name.is_some())),
-        );
-        if let Some(name) = self.name.clone() {
-            comments.push((Letter::NAME_TYPE, name));
+    fn make_plaintext_metadata(&self) -> (Option<Cow<'_, Line>>, Cow<'_, [Line]>) {
+        match &self.metadata {
+            Metadata::Plaintext { name, comments } => {
+                (name.as_ref().map(Cow::Borrowed), Cow::from(comments))
+            }
+            Metadata::Rle(rlecomm) => {
+                let mut name = None;
+                let mut comments = Vec::new();
+                for (ty, text) in &rlecomm.0 {
+                    match *ty {
+                        Letter::NAME_TYPE if name.is_none() => {
+                            name = Some(text.clone());
+                        }
+                        Letter::COMMENT_TYPE | Letter::ALT_COMMENT_TYPE => {
+                            comments.push(text.clone());
+                        }
+                        _ => (),
+                    }
+                }
+                (name.map(Cow::Owned), Cow::from(comments))
+            }
         }
-        comments.extend(
-            self.comments
-                .iter()
-                .cloned()
-                .map(|c| (Letter::COMMENT_TYPE, c)),
-        );
-        comments.extend(self.rle_comments.clone());
-        comments
+    }
+
+    fn make_rle_comments(&self) -> Cow<'_, [(Letter, Line)]> {
+        match &self.metadata {
+            Metadata::Plaintext { name, comments } => {
+                let mut rlecomm =
+                    Vec::with_capacity(comments.len().saturating_add(usize::from(name.is_some())));
+                if let Some(name) = name.clone() {
+                    rlecomm.push((Letter::NAME_TYPE, name));
+                }
+                rlecomm.extend(comments.iter().cloned().map(|c| (Letter::COMMENT_TYPE, c)));
+                Cow::from(rlecomm)
+            }
+            Metadata::Rle(comments) => Cow::from(&comments.0),
+        }
+    }
+
+    pub fn pattern(&self) -> &Pattern {
+        &self.pattern
+    }
+
+    pub fn pattern_mut(&mut self) -> &mut Pattern {
+        &mut self.pattern
+    }
+
+    pub fn get_name(&self) -> Option<&Line> {
+        match &self.metadata {
+            Metadata::Plaintext { name, .. } => name.as_ref(),
+            Metadata::Rle(comments) => comments.get_name(),
+        }
+    }
+
+    pub fn set_name(&mut self, new_name: Line) {
+        match &mut self.metadata {
+            Metadata::Plaintext { name, .. } => *name = Some(new_name),
+            Metadata::Rle(comments) => comments.set_name(new_name),
+        }
+    }
+
+    pub fn get_owner(&self) -> Option<&Line> {
+        match &self.metadata {
+            Metadata::Plaintext { .. } => None,
+            Metadata::Rle(comments) => comments.get_owner(),
+        }
+    }
+
+    pub fn set_owner(&mut self, new_owner: Line) {
+        match &mut self.metadata {
+            Metadata::Plaintext { .. } => (),
+            Metadata::Rle(comments) => comments.set_owner(new_owner),
+        }
+    }
+
+    pub fn iter_comments(&self) -> IterComments<'_> {
+        IterComments::new(self)
+    }
+
+    pub fn push_comment(&mut self, comment: Line) {
+        match &mut self.metadata {
+            Metadata::Plaintext { comments, .. } => comments.push(comment),
+            Metadata::Rle(comments) => comments.0.push((Letter::COMMENT_TYPE, comment)),
+        }
+    }
+
+    pub fn clear_metadata(&mut self) {
+        match &mut self.metadata {
+            Metadata::Plaintext { name, comments } => {
+                *name = None;
+                comments.clear();
+            }
+            Metadata::Rle(comments) => comments.0.clear(),
+        }
+    }
+
+    pub fn push_rle_comment(&mut self, ty: Letter, text: Line) {
+        match &mut self.metadata {
+            Metadata::Plaintext { .. } => (),
+            Metadata::Rle(comments) => comments.0.push((ty, text)),
+        }
+    }
+
+    pub fn format(&self) -> Format {
+        match self.metadata {
+            Metadata::Plaintext { .. } => Format::Plaintext,
+            Metadata::Rle(_) => Format::Rle,
+        }
     }
 }
 
@@ -105,9 +187,10 @@ impl std::str::FromStr for Document {
 impl From<Plaintext> for Document {
     fn from(value: Plaintext) -> Document {
         Document {
-            name: value.name,
-            comments: value.comments,
-            rle_comments: Vec::new(),
+            metadata: Metadata::Plaintext {
+                name: value.name,
+                comments: value.comments,
+            },
             pattern: value.pattern,
         }
     }
@@ -115,32 +198,27 @@ impl From<Plaintext> for Document {
 
 impl From<Document> for Plaintext {
     fn from(value: Document) -> Plaintext {
-        Plaintext {
-            name: value.name,
-            comments: value.comments,
-            pattern: value.pattern,
+        if let Metadata::Plaintext { name, comments } = value.metadata {
+            Plaintext {
+                name,
+                comments,
+                pattern: value.pattern,
+            }
+        } else {
+            let (name, comments) = value.make_plaintext_metadata();
+            Plaintext {
+                name: name.map(Cow::into_owned),
+                comments: comments.into_owned(),
+                pattern: value.pattern,
+            }
         }
     }
 }
 
 impl From<Rle> for Document {
     fn from(rle: Rle) -> Document {
-        let mut name = None;
-        let mut comments = Vec::new();
-        let mut rle_comments = Vec::new();
-        for (ty, value) in rle.comments {
-            if ty == Letter::NAME_TYPE && name.is_none() {
-                name = Some(value);
-            } else if ty == Letter::COMMENT_TYPE || ty == Letter::ALT_COMMENT_TYPE {
-                comments.push(value);
-            } else {
-                rle_comments.push((ty, value));
-            }
-        }
         Document {
-            name,
-            comments,
-            rle_comments,
+            metadata: Metadata::Rle(rle.comments),
             pattern: rle.pattern,
         }
     }
@@ -148,9 +226,16 @@ impl From<Rle> for Document {
 
 impl From<Document> for Rle {
     fn from(value: Document) -> Rle {
-        Rle {
-            comments: value.make_rle_comments(),
-            pattern: value.pattern,
+        if let Metadata::Rle(comments) = value.metadata {
+            Rle {
+                comments,
+                pattern: value.pattern,
+            }
+        } else {
+            Rle {
+                comments: RleComments(value.make_rle_comments().into_owned()),
+                pattern: value.pattern,
+            }
         }
     }
 }
@@ -165,9 +250,10 @@ impl fmt::Display for DisplayDocument<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.format {
             Format::Plaintext => {
+                let (name, comments) = self.doc.make_plaintext_metadata();
                 let ptref = PlaintextRef {
-                    name: self.doc.name.as_ref(),
-                    comments: &self.doc.comments,
+                    name: name.as_deref(),
+                    comments: &comments,
                     pattern: &self.doc.pattern,
                 };
                 write!(f, "{ptref}")
@@ -194,6 +280,15 @@ impl From<Format> for FormatChoice {
     fn from(value: Format) -> FormatChoice {
         FormatChoice::Fixed(value)
     }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Metadata {
+    Plaintext {
+        name: Option<Line>,
+        comments: Vec<Line>,
+    },
+    Rle(RleComments),
 }
 
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
@@ -231,27 +326,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rle_comment_roundabout() {
-        let doc = concat!(
+    fn rle_comment_roundtrip() {
+        let s = concat!(
             "#O Richard K. Guy, 1969\n",
             "#c Not discovered by Conway\n",
             "#N Glider\n",
             "#C https://conwaylife.com/wiki/Glider\n",
             "x = 7, y = 7\n",
             "2$3bo$4bo$2b3o!\n",
-        )
-        .parse::<Document>()
-        .unwrap();
-        assert_eq!(
-            doc.display(Format::Rle).to_string(),
-            concat!(
-                "#N Glider\n",
-                "#C Not discovered by Conway\n",
-                "#C https://conwaylife.com/wiki/Glider\n",
-                "#O Richard K. Guy, 1969\n",
-                "x = 7, y = 7\n",
-                "2$3bo$4bo$2b3o!\n",
-            )
         );
+        let doc = s.parse::<Document>().unwrap();
+        assert_eq!(doc.display(Format::Rle).to_string(), s);
     }
 }

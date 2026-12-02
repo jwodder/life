@@ -1,6 +1,10 @@
 use clap::Parser;
 use cmdutils::{DocumentExt, io_exit};
-use lifelib::{Document, FormatChoice, Pattern, formats::Letter, utilities::Line};
+use lifelib::{
+    Document, FormatChoice, Metadata, Pattern,
+    formats::{Letter, RleComments},
+    utilities::Line,
+};
 use patharg::OutputArg;
 use rand::distr::{Bernoulli, Distribution};
 use thiserror::Error;
@@ -58,12 +62,19 @@ impl Command {
                 pattern.birth(c);
             }
         }
-        let doc = Document {
-            name: self.name,
-            comments: self.comment,
-            rle_comments: self.rle_comment,
+        let mut doc = Document {
+            metadata: Metadata::Rle(RleComments::default()),
             pattern,
         };
+        if let Some(name) = self.name {
+            doc.set_name(name);
+        }
+        for c in self.comment {
+            doc.push_comment(c);
+        }
+        for (ty, text) in self.rle_comment {
+            doc.push_rle_comment(ty, text);
+        }
         doc.dump_to_output(self.outfile, FormatChoice::Autodetect)?;
         Ok(())
     }

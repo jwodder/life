@@ -67,15 +67,17 @@ impl Command {
     fn run(self) -> anyhow::Result<()> {
         let mut doc = Document::load_from_input(self.infile)?;
         if self.clear_comments {
-            doc.name = None;
-            doc.comments.clear();
-            doc.rle_comments.clear();
+            doc.clear_metadata();
         }
         if let Some(n) = self.name {
-            doc.name = Some(n);
+            doc.set_name(n);
         }
-        doc.comments.extend(self.comment);
-        doc.rle_comments.extend(self.rle_comment);
+        for c in self.comment {
+            doc.push_comment(c);
+        }
+        for (ty, text) in self.rle_comment {
+            doc.push_rle_comment(ty, text);
+        }
         doc.dump_to_output(
             self.outfile,
             self.format

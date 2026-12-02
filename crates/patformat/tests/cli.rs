@@ -224,7 +224,10 @@ fn add_comment_and_rle_comment() {
         .arg(outfile.path())
         .assert()
         .success();
-    assert_str_files_eq(&Path::new(DATA_DIR).join("glider-comment.rle"), &outfile);
+    assert_str_files_eq(
+        &Path::new(DATA_DIR).join("glider-comment-altorder.rle"),
+        &outfile,
+    );
 }
 
 #[test]
