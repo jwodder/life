@@ -44,7 +44,7 @@ fn five_by_seven_rle() {
         .unwrap()
         .parse::<Rle>()
         .unwrap();
-    assert!(rle.comments.is_empty());
+    assert!(rle.comments.0.is_empty());
     assert_eq!(rle.pattern.width(), 5);
     assert_eq!(rle.pattern.height(), 7);
 }
@@ -91,6 +91,7 @@ fn named_commented_rle() {
         .unwrap();
     assert_eq!(
         pt.comments
+            .0
             .iter()
             .map(|(ty, text)| (*ty, text.as_ref()))
             .collect::<Vec<(Letter, &str)>>(),

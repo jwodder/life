@@ -6,8 +6,8 @@ use anyhow::Context;
 use clap::Parser;
 use cmdutils::{DocumentExt, io_exit};
 use lifelib::{
-    Document, Edges, FormatChoice, Pattern,
-    formats::{Format, Letter},
+    Document, Edges, FormatChoice, Metadata, Pattern,
+    formats::{Format, Letter, RleComments},
     sync_bounds,
 };
 use patharg::InputArg;
@@ -185,20 +185,19 @@ impl Saver {
         {
             fs_err::create_dir_all(parent)?;
         }
-        let doc = Document {
-            name: self.name.as_ref().map(|tmplt| tmplt.render(index)),
-            comments: self
-                .comments
-                .iter()
-                .map(|tmplt| tmplt.render(index))
-                .collect(),
-            rle_comments: self
-                .rle_comments
-                .iter()
-                .map(|(ty, tmplt)| (*ty, tmplt.render(index)))
-                .collect(),
+        let mut doc = Document {
+            metadata: Metadata::Rle(RleComments::default()),
             pattern,
         };
+        if let Some(tmplt) = &self.name {
+            doc.set_name(tmplt.render(index));
+        }
+        for tmplt in &self.comments {
+            doc.push_comment(tmplt.render(index));
+        }
+        for (ty, tmplt) in &self.rle_comments {
+            doc.push_rle_comment(*ty, tmplt.render(index));
+        }
         doc.dump_to_file(&path, FormatChoice::Fixed(self.format))
             .with_context(|| format!("failed to write pattern to {}", path.display()))?;
         Ok(())

@@ -23,7 +23,7 @@ use thiserror::Error;
 pub struct Rle {
     /// A list of `#` lines present in the RLE encoding, represented as pairs
     /// of a type letter and text
-    pub comments: Vec<(Letter, Line)>,
+    pub comments: RleComments,
 
     /// The pattern itself
     pub pattern: Pattern,
@@ -32,55 +32,30 @@ pub struct Rle {
 impl Rle {
     /// Returns the text of the first `#` line of type `'N'`, if any.
     pub fn get_name(&self) -> Option<&Line> {
-        self.get_first_comment(Letter::NAME_TYPE)
+        self.comments.get_name()
     }
 
     /// Set the text of the first `#` line of type `'N'` to `name` and remove
     /// all other `'N'` comments.  If there is no `'N'`-comment, one is added.
     pub fn set_name(&mut self, name: Line) {
-        self.set_only_comment(Letter::NAME_TYPE, name);
+        self.comments.set_name(name);
     }
 
     /// Returns the text of the first `#` line of type `'O'`, if any.
     pub fn get_owner(&self) -> Option<&Line> {
         // The name "owner" is taken from XLife's manpage.
-        self.get_first_comment(Letter::OWNER_TYPE)
+        self.comments.get_owner()
     }
 
     /// Set the text of the first `#` line of type `'O'` to `owner` and remove
     /// all other `'O'` comments.  If there is no `'O'`-comment, one is added.
     pub fn set_owner(&mut self, owner: Line) {
-        self.set_only_comment(Letter::OWNER_TYPE, owner);
-    }
-
-    pub fn get_first_comment(&self, ty: Letter) -> Option<&Line> {
-        self.comments
-            .iter()
-            .find_map(|(ty2, text)| (*ty2 == ty).then_some(text))
-    }
-
-    /// Set the text of the first `#` line of type `ty` to `text` and remove
-    /// all other `ty` comments.  If there is no `ty`-comment, one is added.
-    pub fn set_only_comment(&mut self, ty: Letter, text: Line) {
-        let mut value = Some(text);
-        self.comments.retain_mut(|(cty, ctext)| {
-            if *cty != ty {
-                true
-            } else if let Some(n) = value.take() {
-                *ctext = n;
-                true
-            } else {
-                false
-            }
-        });
-        if let Some(v) = value.take() {
-            self.comments.push((ty, v));
-        }
+        self.comments.set_owner(owner);
     }
 
     fn as_reftype(&self) -> RleRef<'_> {
         RleRef {
-            comments: &self.comments,
+            comments: &self.comments.0,
             pattern: &self.pattern,
         }
     }
@@ -131,7 +106,10 @@ impl FromStr for Rle {
                 }
             }
         }
-        Ok(Rle { comments, pattern })
+        Ok(Rle {
+            comments: RleComments(comments),
+            pattern,
+        })
     }
 }
 
@@ -202,6 +180,59 @@ impl From<ScannerError> for RleError {
         match e {
             ScannerError::NumericOverflow(src) => RleError::NumericOverflow(src),
             _ => RleError::InvalidHeader,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct RleComments(pub Vec<(Letter, Line)>);
+
+impl RleComments {
+    /// Returns the text of the first `#` line of type `'N'`, if any.
+    pub fn get_name(&self) -> Option<&Line> {
+        self.get_first_comment(Letter::NAME_TYPE)
+    }
+
+    /// Set the text of the first `#` line of type `'N'` to `name` and remove
+    /// all other `'N'` comments.  If there is no `'N'`-comment, one is added.
+    pub fn set_name(&mut self, name: Line) {
+        self.set_only_comment(Letter::NAME_TYPE, name);
+    }
+
+    /// Returns the text of the first `#` line of type `'O'`, if any.
+    pub fn get_owner(&self) -> Option<&Line> {
+        // The name "owner" is taken from XLife's manpage.
+        self.get_first_comment(Letter::OWNER_TYPE)
+    }
+
+    /// Set the text of the first `#` line of type `'O'` to `owner` and remove
+    /// all other `'O'` comments.  If there is no `'O'`-comment, one is added.
+    pub fn set_owner(&mut self, owner: Line) {
+        self.set_only_comment(Letter::OWNER_TYPE, owner);
+    }
+
+    pub fn get_first_comment(&self, ty: Letter) -> Option<&Line> {
+        self.0
+            .iter()
+            .find_map(|(ty2, text)| (*ty2 == ty).then_some(text))
+    }
+
+    /// Set the text of the first `#` line of type `ty` to `text` and remove
+    /// all other `ty` comments.  If there is no `ty`-comment, one is added.
+    pub fn set_only_comment(&mut self, ty: Letter, text: Line) {
+        let mut value = Some(text);
+        self.0.retain_mut(|(cty, ctext)| {
+            if *cty != ty {
+                true
+            } else if let Some(n) = value.take() {
+                *ctext = n;
+                true
+            } else {
+                false
+            }
+        });
+        if let Some(v) = value.take() {
+            self.0.push((ty, v));
         }
     }
 }
@@ -399,7 +430,7 @@ mod tests {
         let s = "#C This is a glider.\nx = 3, y = 3\nbo$2bo$3o!\n";
         let rle = s.parse::<Rle>().unwrap();
         assert_eq!(
-            rle.comments,
+            rle.comments.0,
             [(
                 Letter::COMMENT_TYPE,
                 "This is a glider.".parse::<Line>().unwrap()
@@ -420,7 +451,7 @@ mod tests {
         );
         let rle = s.parse::<Rle>().unwrap();
         assert_eq!(
-            rle.comments,
+            rle.comments.0,
             [
                 (
                     Letter::NAME_TYPE,
@@ -567,7 +598,7 @@ mod tests {
         let s = "#C \nx = 3, y = 3\nbo$2bo$3o!\n";
         let rle = s.parse::<Rle>().unwrap();
         assert_eq!(
-            rle.comments,
+            rle.comments.0,
             [(Letter::COMMENT_TYPE, "".parse::<Line>().unwrap())]
         );
         assert_eq!(rle.pattern.draw('.', 'O').to_string(), ".O.\n..O\nOOO");
@@ -579,7 +610,7 @@ mod tests {
         let s = "#C  \nx = 3, y = 3\nbo$2bo$3o!\n";
         let rle = s.parse::<Rle>().unwrap();
         assert_eq!(
-            rle.comments,
+            rle.comments.0,
             [(Letter::COMMENT_TYPE, " ".parse::<Line>().unwrap())]
         );
         assert_eq!(rle.pattern.draw('.', 'O').to_string(), ".O.\n..O\nOOO");
@@ -678,7 +709,7 @@ mod tests {
     fn trailing_text() {
         let s = "x = 3, y = 3\nbo$2bo$3o!\n#C This is a glider.\n";
         let rle = s.parse::<Rle>().unwrap();
-        assert!(rle.comments.is_empty());
+        assert!(rle.comments.0.is_empty());
         assert_eq!(rle.pattern.draw('.', 'O').to_string(), ".O.\n..O\nOOO");
         assert_eq!(rle.to_string(), "x = 3, y = 3\nbo$2bo$3o!\n");
     }

@@ -1,5 +1,5 @@
 //! Utility types (mostly iterators)
-use crate::{Bounds, Coords, Pattern, State, StepError};
+use crate::{Bounds, Coords, Document, Metadata, Pattern, State, StepError, formats::Letter};
 use bit_vec::BitVec;
 use std::fmt::{self, Write};
 use std::iter::FusedIterator;
@@ -489,6 +489,51 @@ impl Iterator for RowIter<'_> {
             row
         })
     }
+}
+
+#[derive(Clone, Debug)]
+pub struct IterComments<'a>(InnerIterComments<'a>);
+
+impl<'a> IterComments<'a> {
+    pub(crate) fn new(doc: &'a Document) -> Self {
+        match &doc.metadata {
+            Metadata::Plaintext { comments, .. } => {
+                IterComments(InnerIterComments::Plaintext(comments.iter()))
+            }
+            Metadata::Rle(comments) => IterComments(InnerIterComments::Rle(comments.0.iter())),
+        }
+    }
+}
+
+impl<'a> Iterator for IterComments<'a> {
+    type Item = &'a Line;
+
+    fn next(&mut self) -> Option<&'a Line> {
+        match &mut self.0 {
+            InnerIterComments::Plaintext(iter) => iter.next(),
+            InnerIterComments::Rle(iter) => iter.by_ref().find_map(|(ty, text)| {
+                matches!(*ty, Letter::COMMENT_TYPE | Letter::ALT_COMMENT_TYPE).then_some(text)
+            }),
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match &self.0 {
+            InnerIterComments::Plaintext(iter) => iter.size_hint(),
+            InnerIterComments::Rle(iter) => {
+                let (_, upper) = iter.size_hint();
+                (0, upper)
+            }
+        }
+    }
+}
+
+impl FusedIterator for IterComments<'_> {}
+
+#[derive(Clone, Debug)]
+enum InnerIterComments<'a> {
+    Plaintext(std::slice::Iter<'a, Line>),
+    Rle(std::slice::Iter<'a, (Letter, Line)>),
 }
 
 fn check_for_newlines(s: &str) -> Result<(), ParseLineError> {
